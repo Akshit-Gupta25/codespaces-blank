@@ -1,0 +1,4 @@
+# Optional Python packages for OCR of PNG/JPG/WEBP uploads.
+Pillow>=10.0,<13.0
+pytesseract>=0.3.10,<1.0
+# Also install the Tesseract OCR Windows application separately and add it to PATH.
