@@ -11,3 +11,6 @@ logs/*.jsonl
 !logs/.gitkeep
 data/*
 !data/.gitkeep
+
+# Evaluation run outputs (results.jsonl, report.html)
+evals/out/

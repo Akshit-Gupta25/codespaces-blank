@@ -1,0 +1,69 @@
+{
+  "_readme": "Every price the report uses. Edit values here and rebuild the report with `python -m evals report <run dir>`; no API calls are needed. 'status' is shown in the report: 'official' = read on the provider's own page, 'third-party' = consistent across secondary sources but not read on the provider's page, 'assumption' = a modelling choice you should replace with your own figure.",
+  "retrieved": "2026-12-04",
+
+  "fx": {
+    "usd_inr": 93.25,
+    "source": "BookMyForex interbank/mid-market USD/INR, 2026-12-03 (other live quotes 92.96-93.49)",
+    "url": "https://www.bookmyforex.com/currency-converter/usd-to-inr/",
+    "status": "third-party"
+  },
+
+  "groq": {
+    "model": "openai/gpt-oss-120b",
+    "input_per_m": 0.33,
+    "output_per_m": 0.71,
+    "cached_input_per_m": 0.165,
+    "source": "Groq model page for openai/gpt-oss-120b (input $0.33 / output $0.71 per 1M tokens). Cached-input rate assumed at 50% of input; not confirmed on Groq's page.",
+    "url": "https://console.groq.com/docs/model/openai/gpt-oss-120b",
+    "status": "official"
+  },
+
+  "token_models": [
+    {"name": "Azure OpenAI GPT-4.1", "input_per_m": 2.00, "output_per_m": 8.00,
+     "source": "Azure OpenAI Global Standard pay-as-you-go, per third-party price trackers", "url": "https://azure.microsoft.com/en-us/pricing/details/cognitive-services/openai-service/", "status": "third-party"},
+    {"name": "Azure OpenAI GPT-5", "input_per_m": 1.25, "output_per_m": 10.00,
+     "source": "Azure OpenAI Global Standard pay-as-you-go, per third-party price trackers", "url": "https://azure.microsoft.com/en-us/pricing/details/cognitive-services/openai-service/", "status": "third-party"},
+    {"name": "Azure OpenAI GPT-4o", "input_per_m": 2.50, "output_per_m": 10.00,
+     "source": "Azure OpenAI Global Standard pay-as-you-go, per third-party price trackers", "url": "https://azure.microsoft.com/en-us/pricing/details/cognitive-services/openai-service/", "status": "third-party"}
+  ],
+
+  "copilot_studio": {
+    "usd_per_credit": 0.01,
+    "credits_generative_answer": 2,
+    "credits_tenant_graph_grounding": 10,
+    "source": "Credit rates per event (generative answer 2, tenant graph grounding 10) from Microsoft Learn, updated 2026-11-24. $0.01 per credit pay-as-you-go from consistent secondary sources; capacity pack $200 for 25,000 credits.",
+    "url": "https://learn.microsoft.com/en-us/microsoft-copilot-studio/requirements-messages-management",
+    "status": "official"
+  },
+
+  "m365_copilot": {
+    "usd_per_user_month": 30.0,
+    "queries_per_user_month": 210,
+    "source": "Microsoft 365 Copilot enterprise list price $30/user/month (annual commitment), consistent across secondary sources; Microsoft's page timed out when checked. Queries per user per month is an assumption (10 a day x 21 working days).",
+    "url": "https://www.microsoft.com/en-us/microsoft-365/copilot/enterprise",
+    "status": "third-party"
+  },
+
+  "self_host": {
+    "gpu": "NVIDIA H100 80GB (1 GPU runs gpt-oss-120b in MXFP4)",
+    "gpu_hourly_inr": 379.05,
+    "gpus": 1,
+    "hours_per_month": 730,
+    "monthly_ops_overhead_usd": 0,
+    "source": "E2E Networks on-demand H100 80GB, INR 379.05 per GPU-hour excluding taxes (pricing page). Ops/engineering overhead defaults to 0 and is shown as excluded.",
+    "url": "https://www.e2enetworks.com/pricing",
+    "status": "official",
+    "scenarios": [
+      {"name": "Optimistic", "tokens_per_s_per_gpu": 8973, "utilization": 0.7,
+       "basis": "InferenceX vLLM FP4, 8k in / 1k out chat, 50 tok/s per user"},
+      {"name": "Base", "tokens_per_s_per_gpu": 5863, "utilization": 0.5,
+       "basis": "InferenceX vLLM FP4, 8k in / 1k out chat, 100 tok/s per user"},
+      {"name": "Conservative", "tokens_per_s_per_gpu": 2558, "utilization": 0.3,
+       "basis": "InferenceX vLLM FP4, 8k in / 1k out chat, 200 tok/s per user"}
+    ],
+    "throughput_source": "SemiAnalysis InferenceX run 'gpt-oss-120b on H100' (unofficial mirror; tokens/s per GPU, output-vs-total not stated, treated here as total tokens). Utilization is an assumption for real, uneven traffic.",
+    "throughput_url": "https://inferencex.semianalysis.com/run/gptoss-120b-on-h100",
+    "throughput_status": "third-party"
+  }
+}

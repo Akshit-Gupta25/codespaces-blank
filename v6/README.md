@@ -1,8 +1,14 @@
-# AURA v5.0 — Governed Multi-Agent Workspace
+# AURA v5.2 — Governed Multi-Agent Workspace
 
 A local-first enterprise prototype built with **Python 3.12, FastAPI, LangGraph, Groq and PostgreSQL**. It provides one unified chat interface and automatically routes each new message to Business, Finance, IT, or a combination of specialists. Users cannot manually choose an agent.
 
 No Docker, Node.js, npm, or administrator-only container runtime is required. The frontend is plain HTML/CSS/JavaScript served by FastAPI.
+
+## What changed in v5.2
+
+Each request is now planned before any specialist runs. The planner picks the specialists, a **response mode** (`answer`, `data`, `advisory`, `troubleshoot`, `explain`, `plan`, `compare`) and a **depth** (`brief`, `standard`, `deep`). Depth sets reasoning effort, token budgets, evidence volume and answer length, so a one-line question no longer pays for a deep answer. The mode sets the answer's sections: a data question gets data points, each pointing to its source, and an advice question gets root cause, context, fix and risks. Sources list only the evidence the answer actually cites. History is sent as a plain-text sliding window. Sections 1, 5 and 9 below describe earlier releases where they differ; see `CHANGELOG_v5_2.md` for details and measured token use.
+
+**Evaluation and cost report:** `python -m evals run` runs the golden dataset through AURA and a generalist baseline on Groq, then writes an HTML report of cost per query and per 10,000 queries in USD and INR, with Copilot and self-hosting comparisons. Codespaces setup and commands: [`evals/README.md`](evals/README.md).
 
 ## 1. GPT-OSS 120B quality configuration (v5.1)
 
@@ -138,7 +144,7 @@ Routing is model-based with a conservative keyword fallback if the routing model
 
 ## 9. Context switching and continuity
 
-The browser sends the conversation ID and up to 12 recent messages with each request. The server passes that history as context to the classifier and selected specialist(s). The classifier evaluates the **current message first**, using history to resolve references such as “now fix this” or “what about the cost?”. A clear topic change overrides the previous specialist.
+The browser sends the conversation ID and up to 20 recent messages as plain text with each request. The server keeps the newest messages that fit a character budget (`HISTORY_CHAR_BUDGET` for specialists, `ROUTER_HISTORY_CHAR_BUDGET` for the planner and judge). The system prompt stays constant while this window slides. The classifier evaluates the **current message first**, using history to resolve references such as “now fix this” or “what about the cost?”. A clear topic change overrides the previous specialist.
 
 Browser history is stored in localStorage on that device. The backend currently does not persist LangGraph checkpoints or server-side conversations. Clearing browser storage removes this local history. Uploaded document IDs must be retained by the browser if the user wants to reference them in later messages.
 

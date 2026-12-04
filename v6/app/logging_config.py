@@ -52,7 +52,7 @@ class JsonLineFormatter(logging.Formatter):
         }
         for key in (
             "request_id", "method", "path", "status_code", "duration_ms", "client_ip",
-            "model", "purpose", "reasoning_effort", "finish_reason",
+            "model", "purpose", "reasoning_effort", "max_completion_tokens", "finish_reason",
             "prompt_tokens", "completion_tokens", "total_tokens",
         ):
             value = getattr(record, key, None)

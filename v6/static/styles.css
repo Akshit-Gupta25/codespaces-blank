@@ -29,3 +29,19 @@ html,body,.app-shell,.main-area,.chat-view,.chat-stage{min-height:0;overflow:hid
 .recommendation-label{font-size:9px;font-weight:800;letter-spacing:.5px;text-transform:uppercase;color:#647483;margin-top:8px}
 .recommendation-card ol{margin:4px 0 5px;padding-left:20px}.recommendation-card li{font-size:10px;line-height:1.6;padding:2px 0;color:#46525d}
 .recommendation-meta{display:flex;flex-wrap:wrap;gap:6px 13px;margin-top:9px;padding-top:8px;border-top:1px solid #e6eaed;font-size:9px;color:#66727c}
+
+/* AURA v5.2: mode-driven answer sections (paragraph, data, options, code) and citations. */
+.section-paragraph{margin:4px 0 8px!important;white-space:normal!important;color:#33404b}
+.answer-section ol{padding-left:19px;margin:4px 0}
+.cite{font-size:8px;font-weight:700;color:#536575;background:#edf1f4;border-radius:3px;padding:0 3px;margin-left:1px}
+.data-table{width:100%;border-collapse:collapse;font-size:10px;margin:4px 0}
+.data-table th,.data-table td{text-align:left;vertical-align:top;padding:5px 8px;border-top:1px solid #e6eaed}
+.data-table th{font-weight:700;color:#344452;width:34%}.data-table td.data-source{width:56px;color:#66727c;white-space:nowrap}
+.code-block{position:relative;margin:4px 0;padding:11px 12px;border-radius:8px;background:#f5f7f8;border:1px solid #e3e7ea;overflow-x:auto;font-size:10px;line-height:1.55}
+.code-block[data-language]::before{content:attr(data-language);position:absolute;top:4px;right:8px;font-size:8px;color:#7b8792;text-transform:uppercase}
+.option-card{margin:8px 0;padding:11px 13px;border:1px solid #dfe4e8;border-radius:9px;background:#fbfcfd}
+.option-name{display:block;font-size:11px;color:#273744}.option-verdict{margin:4px 0!important;color:#46525d}
+.option-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:6px}.option-grid b{font-size:9px;text-transform:uppercase;letter-spacing:.5px;color:#647483}.option-grid ul{padding-left:16px;margin:3px 0}
+.follow-up{margin-top:10px!important;padding:8px 10px;border-left:3px solid #718392;background:#f5f7f8;border-radius:5px}
+.answer-note{margin-top:8px!important;font-size:9px;color:#7b8792}
+@media(max-width:640px){.option-grid{grid-template-columns:1fr}}

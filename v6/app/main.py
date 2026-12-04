@@ -15,12 +15,11 @@ from app.agents.common import model_limiter
 from app.model_capacity import ModelCapacityExceeded
 from app.security.guards import inspect_input, redact_secrets
 from app.graph.workflow import run_workflow
-from app.rag.store import ingest_file, list_documents, retrieve
-from app.research import web_research
-from app.evidence import requires_live_research, build_evidence_context
+from app.rag.store import ingest_file, list_documents
+from app.planning import DEPTHS, depth_profile
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-app = FastAPI(title="AURA | Intelligent Multi-Agent Workspace", version="5.1.0", docs_url="/docs")
+app = FastAPI(title="AURA | Intelligent Multi-Agent Workspace", version="5.2.0", docs_url="/docs")
 # Same-origin UI is served by FastAPI. Keep the service bound to 127.0.0.1 for this unauthenticated local prototype.
 app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:8000", "http://localhost:8000"], allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Request-ID"])
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
@@ -52,14 +51,14 @@ async def request_logging_middleware(request: Request, call_next):
 
 @app.on_event("startup")
 async def startup_log():
-    logger.info("AURA 5.1 started | groq_configured=%s | tavily_configured=%s | postgres_configured=%s", bool(settings.groq_api_key), bool(settings.tavily_api_key), bool(settings.database_url))
+    logger.info("AURA 5.2 started | groq_configured=%s | tavily_configured=%s | postgres_configured=%s", bool(settings.groq_api_key), bool(settings.tavily_api_key), bool(settings.database_url))
 
 @app.get("/")
 def home(): return FileResponse(BASE_DIR / "static" / "index.html")
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "aura", "version": "5.1.0", "model": settings.groq_model, "reasoning_effort": settings.groq_reasoning_effort, "agent_max_completion_tokens": settings.groq_agent_max_completion_tokens, "groq_configured": bool(settings.groq_api_key), "web_research_configured": bool(settings.tavily_api_key), "database_configured": bool(settings.database_url), "model_capacity": model_limiter.snapshot(), "truststore_enabled": bool(truststore_active), "truststore_configured": bool(truststore_configured)}
+    return {"status": "ok", "service": "aura", "version": "5.2.0", "model": settings.groq_model, "depth_profiles": {d: {"agent_effort": depth_profile(d).agent_effort, "agent_tokens": depth_profile(d).agent_tokens, "judge_effort": depth_profile(d).judge_effort, "judge_tokens": depth_profile(d).judge_tokens} for d in DEPTHS}, "groq_configured": bool(settings.groq_api_key), "web_research_configured": bool(settings.tavily_api_key), "database_configured": bool(settings.database_url), "model_capacity": model_limiter.snapshot(), "truststore_enabled": bool(truststore_active), "truststore_configured": bool(truststore_configured)}
 
 @app.get("/api/documents")
 def documents(): return {"documents": list_documents()}
@@ -85,20 +84,12 @@ def chat(payload: ChatRequest, request: Request):
     message = payload.message.strip()
     if len(message) > settings.max_input_chars: raise HTTPException(status_code=413, detail="Request is too long.")
     inspect_input(message)
-    docs = retrieve(message, payload.document_ids, limit=7) if payload.document_ids else []
-    live_requested = requires_live_research(message, payload.web_research)
-    research = {"enabled": False, "results": [], "note": "Web research was not requested."}
-    if live_requested:
-        research = web_research(message)
-    evidence_context = build_evidence_context(docs, research)[:24000]
-    # Conversation history is bounded and passed as context only. The current message always controls routing.
-    history_lines = []
-    for item in payload.history[-12:]:
-        safe_content = redact_secrets(item.content[:2500])
-        history_lines.append(f"{item.role.upper()}: {safe_content}")
-    conversation_context = "\n".join(history_lines)
+    # History is passed through as-is; the workflow turns it into a plain-text
+    # sliding window sized per call, and evidence is gathered after planning so
+    # its volume can follow the planned depth.
+    history = [{"role": item.role, "content": item.content} for item in payload.history]
     try:
-        result = run_workflow(message, conversation_context, evidence_context)
+        result = run_workflow(message, history, payload.document_ids, payload.web_research)
         def redact_nested(value):
             if isinstance(value, str):
                 return redact_secrets(value)
@@ -108,13 +99,8 @@ def chat(payload: ChatRequest, request: Request):
                 return {key: redact_nested(item) for key, item in value.items()}
             return value
         result["response"] = redact_nested(result.get("response", {}))
-        if research.get("results"):
-            result["response"].setdefault("sources", [])
-            result["response"]["sources"].extend([{ "title": r.get("title"), "url": r.get("url"), "published_date": r.get("published_date") } for r in research["results"]])
         result["request_id"] = request_id
         result["conversation_id"] = payload.conversation_id
-        result["retrieved_documents"] = [{"filename": d["filename"], "document_id": d["document_id"]} for d in docs]
-        result["web_research"] = {"enabled": research.get("enabled", False), "sources": [{"title": r["title"], "url": r["url"], "published_date": r.get("published_date")} for r in research.get("results", [])], "note": research.get("note")}
         return result
     except ModelCapacityExceeded as exc:
         logger.warning("Model capacity limit reached", extra={"request_id": request_id, "retry_after": exc.retry_after})

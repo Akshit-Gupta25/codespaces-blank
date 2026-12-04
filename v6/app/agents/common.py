@@ -4,7 +4,10 @@ from app.response_schema import as_json_object
 
 import logging
 import threading
-from typing import Any
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Iterator
 from app.config import settings
 from app.model_capacity import ModelCallLimiter, ModelCapacityExceeded
 from app.security.guards import redact_secrets
@@ -26,6 +29,44 @@ model_limiter = ModelCallLimiter(
 _client = None
 _client_lock = threading.Lock()
 
+# Per-request usage collection. The evaluation harness (evals/) wraps one
+# request in track_usage() and receives every provider call made inside it,
+# including retries, which are billed but invisible in the final answer.
+_usage_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar("aura_usage_sink", default=None)
+
+
+@contextmanager
+def track_usage() -> Iterator[list[dict[str, Any]]]:
+    sink: list[dict[str, Any]] = []
+    token = _usage_sink.set(sink)
+    try:
+        yield sink
+    finally:
+        _usage_sink.reset(token)
+
+
+def _record_usage(purpose: str, effort: str, budget: int, started: float, response: Any = None, failure: str = "") -> None:
+    sink = _usage_sink.get()
+    if sink is None:
+        return
+    usage = getattr(response, "usage", None)
+    details = getattr(usage, "prompt_tokens_details", None)
+    completion_details = getattr(usage, "completion_tokens_details", None)
+    choice = response.choices[0] if response is not None and getattr(response, "choices", None) else None
+    sink.append({
+        "purpose": purpose,
+        "model": settings.groq_model,
+        "reasoning_effort": effort,
+        "max_completion_tokens": budget,
+        "prompt_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
+        "cached_prompt_tokens": int(getattr(details, "cached_tokens", 0) or 0),
+        "completion_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
+        "reasoning_tokens": int(getattr(completion_details, "reasoning_tokens", 0) or 0),
+        "finish_reason": getattr(choice, "finish_reason", None),
+        "latency_s": round(time.perf_counter() - started, 3),
+        "failure": failure,
+    })
+
 
 def _groq_client() -> Any:
     global _client
@@ -44,7 +85,11 @@ def _groq_client() -> Any:
 
 
 def _profile(purpose: str) -> tuple[str, int, float]:
-    """Return reasoning effort, output budget and temperature by call purpose."""
+    """Return default reasoning effort, output budget and temperature by call purpose.
+
+    Agent and judge calls normally pass the depth-scaled effort and budget from
+    app.planning; these defaults are the deep-tier ceiling.
+    """
     if purpose == "router":
         return "low", settings.groq_router_max_completion_tokens, 0.5
     if purpose == "judge":
@@ -55,41 +100,79 @@ def _profile(purpose: str) -> tuple[str, int, float]:
     return effort, settings.groq_agent_max_completion_tokens, 0.6
 
 
-def invoke_text(system: str, user: str, purpose: str = "agent") -> str:
+def is_json_validation_error(exc: Exception) -> bool:
+    if getattr(exc, "status_code", None) != 400:
+        return False
+    return "json_validate_failed" in f"{getattr(exc, 'body', '')} {exc}"
+
+
+def is_tpm_oversize_error(exc: Exception) -> bool:
+    if getattr(exc, "status_code", None) != 413:
+        return False
+    text = f"{getattr(exc, 'body', '')} {exc}"
+    return "rate_limit_exceeded" in text or "tokens per minute" in text
+
+
+def invoke_text(system: str, user: str, purpose: str = "agent", effort: str | None = None, max_tokens: int | None = None) -> str:
     """Invoke Groq with explicit GPT-OSS reasoning/output settings and JSON mode.
 
     All current AURA callers expect a JSON object. JSON mode prevents free-form
     preambles from breaking routing, specialist schemas and independent review.
     """
-    effort, token_budget, temperature = _profile(purpose)
+    default_effort, token_budget, temperature = _profile(purpose)
+    effort = effort if effort in {"low", "medium", "high"} else default_effort
+    token_budget = max_tokens or token_budget
     try:
         response = None
-        for attempt in range(2):
-            with model_limiter.slot():
-                response = _groq_client().chat.completions.create(
-                    model=settings.groq_model,
-                    messages=[
-                        {"role": "system", "content": system},
-                        {"role": "user", "content": user},
-                    ],
-                    temperature=temperature,
-                    top_p=0.95,
-                    reasoning_effort=effort,
-                    max_completion_tokens=token_budget,
-                    include_reasoning=False,
-                    response_format={"type": "json_object"},
-                    stream=False,
-                )
+        length_retried = json_retried = False
+        while True:
+            started = time.perf_counter()
+            try:
+                with model_limiter.slot():
+                    response = _groq_client().chat.completions.create(
+                        model=settings.groq_model,
+                        messages=[
+                            {"role": "system", "content": system},
+                            {"role": "user", "content": user},
+                        ],
+                        temperature=temperature,
+                        top_p=0.95,
+                        reasoning_effort=effort,
+                        max_completion_tokens=token_budget,
+                        include_reasoning=False,
+                        response_format={"type": "json_object"},
+                        stream=False,
+                    )
+            except Exception as exc:
+                # Groq validates JSON-mode output and returns 400 json_validate_failed
+                # when the model emits malformed JSON. It is a sampling slip, so
+                # one fresh attempt usually succeeds.
+                _record_usage(purpose, effort, token_budget, started, failure=type(exc).__name__)
+                if not json_retried and is_json_validation_error(exc):
+                    # Retry once with less sampling randomness: the slip is most
+                    # common on long answers full of code and quotes.
+                    json_retried = True
+                    temperature = min(temperature, 0.2)
+                    logger.warning("Groq rejected malformed JSON output; retrying once", extra={"purpose": purpose})
+                    continue
+                raise
+            _record_usage(purpose, effort, token_budget, started, response)
             first_choice = response.choices[0] if response.choices else None
             if first_choice is None or first_choice.finish_reason != "length":
                 break
-            if attempt == 0 and token_budget < 32768:
+            if not length_retried and token_budget < 32768:
+                length_retried = True
                 logger.warning("Groq completion reached output budget; retrying once with a larger budget", extra={"purpose": purpose, "previous_budget": token_budget})
                 token_budget = min(token_budget * 2, 32768)
                 continue
             break
     except Exception as exc:
         status_code = getattr(exc, "status_code", None)
+        if is_tpm_oversize_error(exc):
+            # 413 "Request too large ... on tokens per minute": Groq sized this one
+            # request above the per-minute token limit (free tier: 8,000). It is a
+            # capacity problem, not a bad request; it may pass once the window clears.
+            raise ModelCapacityExceeded(60.0) from exc
         if status_code == 429 or "ratelimit" in type(exc).__name__.lower():
             retry_after = 5.0
             response_obj = getattr(exc, "response", None)
@@ -113,6 +196,7 @@ def invoke_text(system: str, user: str, purpose: str = "agent") -> str:
                 "model": settings.groq_model,
                 "purpose": purpose,
                 "reasoning_effort": effort,
+                "max_completion_tokens": token_budget,
                 "finish_reason": choice.finish_reason,
                 "prompt_tokens": getattr(usage, "prompt_tokens", None),
                 "completion_tokens": getattr(usage, "completion_tokens", None),
