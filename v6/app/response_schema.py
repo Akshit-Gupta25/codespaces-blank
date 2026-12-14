@@ -120,10 +120,12 @@ def resolve_citations(answer: dict[str, Any], registry: dict[str, dict[str, Any]
     of the same document collapse into one source.
     """
     cited: list[str] = []
+    invalid: list[str] = []
 
     def keep(match: re.Match) -> str:
         item_id = match.group(1)
         if item_id not in registry:
+            invalid.append(item_id)
             return ""
         if item_id not in cited:
             cited.append(item_id)
@@ -153,4 +155,5 @@ def resolve_citations(answer: dict[str, Any], registry: dict[str, dict[str, Any]
         sources.append(source)
     answer["sources"] = sources
     answer["cited_ids"] = cited
+    answer["invalid_citations"] = len(invalid)  # citations to evidence that was never supplied (stripped)
     return answer

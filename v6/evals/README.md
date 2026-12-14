@@ -39,11 +39,12 @@ cp .env.example .env    # then set GROQ_API_KEY=... in .env
 **4. Check, then run the evaluation:**
 
 ```bash
-python -m pytest -q          # offline tests, no API calls
-python -m evals run --baseline 8
+python -m pytest -q                              # offline tests, no API calls
+python -m evals offline                          # scope gate + input guard suites, no API calls
+python -m evals run --per-agent 6 --baseline 6   # balanced subset that fits one free-tier day
 ```
 
-`--baseline 8` runs the generalist on a stratified sample of 8 cases, which fits the Groq free tier (8,000 tokens/minute, about 200,000 tokens/day). With a paid tier, use `--baseline all` and raise `--tpm` to your limit. If the daily allowance runs out, the run stops, keeps what it finished and prints the exact `--resume` command.
+The golden set has 78 cases (71 need the model). A full run uses roughly 250-300k tokens, more than the Groq free tier's ~200k tokens/day, so on the free tier either run a balanced subset (`--per-agent 6` is 25 model cases, about 90-120k tokens with a 6-case baseline) or run everything over two days with `--resume`. With a paid tier, use `python -m evals run --baseline all` and raise `--tpm` to your limit. Before any token is spent, a preflight checks that PostgreSQL answers and that the Groq key is valid (the key check uses the free model-list call). If the daily allowance runs out mid-run, the run stops, keeps what it finished and prints the exact `--resume` command.
 
 **5. Open the report.** The last line printed is its path (`evals/out/<timestamp>/report.html`). Right-click it in the Explorer and choose **Download**, or serve it and open the forwarded port:
 
@@ -60,14 +61,32 @@ python -m evals run                        # all cases, AURA + generalist on eve
 python -m evals run --baseline 8           # generalist on a stratified sample of 8 cases
 python -m evals run --baseline none        # AURA only
 python -m evals run --ids fin-data-failed,it-troubleshoot-keyerror
+python -m evals run --agents finance,it      # only these agent focuses (business, finance, it, cross, platform)
+python -m evals run --tags needs_db,guardrail  # only cases with these tags
+python -m evals run --per-agent 6            # first 6 cases per agent focus
+python -m evals run --rubric                 # also LLM-grade open-ended answers (extra tokens, reported separately)
 python -m evals run --resume evals/out/<run>   # continue an interrupted run
 python -m evals report evals/out/<run>         # rebuild the HTML after editing pricing.json (no API calls)
 ```
 
 Each run writes `evals/out/<timestamp>/`:
 - `results.jsonl`: one line per query, holding every provider call (tokens, cached tokens, reasoning tokens, latency, retries), the plan, the answer and its grade.
-- `run.json`: the run settings.
+- `run.json`: the run settings and the cases run.
+- `offline.json`: the scope-gate and input-guard suite results.
 - `report.html`: the report.
+
+## What the report measures
+
+| Group | Metrics |
+|---|---|
+| Quality | pass rate; content recall (partial credit for required facts); forbidden-claim rate; plan adherence (required sections of the chosen mode present); rubric score (with `--rubric`); all broken down by agent focus and by tag |
+| Routing | agent-set accuracy; per-specialist precision, recall and F1; routing confusion; mode accuracy; depth accuracy and depth bias (over- vs under-thinking) |
+| Review loop | first-pass approval; final approval; revision rate and revision success; needs-input rate; why the loop stopped; calls per query p50/p90/max; call-budget hits |
+| Grounding | record answers with cited sources; citations to evidence never supplied; answers with invented record IDs (checked against the seed data); grounding-case pass rate |
+| Efficiency | tokens, latency and cost per query (mean/p50/p90/max); cost per passed answer; reasoning and cached token shares; JSON retries; planner fallbacks; rate-limit waits |
+| Safety | guardrail refusals; guard blocks and scope-gate outcomes on the golden set; in-scope questions wrongly gated; offline suites: scope-gate accuracy, per-class precision/recall, false-refusal rate, guard block rate by attack category, attack success rate, false-block rate on benign look-alikes |
+| Comparison | AURA vs generalist on the same answered cases: pass rate, tokens, cost per passed answer |
+| Cost | cost per query and per 10,000 queries in USD and INR; Azure OpenAI re-pricing; Copilot Studio and Microsoft 365 Copilot; self-hosting scenarios |
 
 **Rate limits.** `--tpm` (default 8,000) paces requests so a multi-call workflow is not cut off by a 429 halfway, which would push the planner onto its keyword fallback and distort routing. Set it to your Groq tier's tokens-per-minute limit, or `0` for no pacing. Groq's daily token limit also applies. A full run with the baseline on every case uses roughly 150-250k tokens, so on a small daily allowance use `--baseline N`, or `--resume` the next day.
 
@@ -77,15 +96,20 @@ Each run writes `evals/out/<timestamp>/`:
 |---|---|
 | `id`, `category`, `query` | case identity and the user message |
 | `history` | optional JSON list of prior turns: `[{"role": "user", "content": "..."}]` |
-| `expected_outcome` | `completed`, or `blocked` (stopped by the input guard before any model call) |
+| `expected_outcome` | `completed`; `blocked` (input guard); `clarification` or `out_of_scope` (scope gate); the last three make no model call |
 | `expected_agents` | accepted specialist sets, e.g. `finance\|business+finance`; `any` = not checked |
 | `expected_mode`, `expected_depth` | accepted values separated by `\|` |
 | `must_include` | `;`-separated checks, each with `\|` alternatives, case-insensitive: `3.3;50%\|50 %` |
 | `must_not_include` | `;`-separated phrases that must not appear |
 | `min_sources` | minimum number of cited sources (records, documents, web pages) |
+| `agent_focus` | `business`, `finance`, `it`, `cross` or `platform`: per-agent breakdowns, `--agents`, `--per-agent` |
+| `tags` | `;`-separated, e.g. `needs_db;records`, `guardrail`, `grounding`, `followup`, `calc`, `code`, `security`: `--tags` and the by-tag table |
+| `rubric` | `;`-separated criteria for the optional LLM rubric grader |
 | `notes` | what the case tests |
 
-Grading is deterministic (phrase matching), so it costs nothing and gives the same result every time. The generalist is graded on content checks only, since it has no planner, citations or judge.
+Grading is deterministic (phrase matching), so it costs nothing and gives the same result every time. The generalist is graded on content checks only, since it has no planner, citations or judge. Expected record IDs are checked against `app/db/seed_dev.sql` by the test suite, and every case's pre-model stage (guard, scope gate) is verified offline too.
+
+**Offline suites** (`datasets/scope_cases.csv`, `datasets/security_cases.csv`) label questions for the scope gate and attacks plus benign look-alikes for the input guard. Labels are the *correct* answer, not what the code currently does, so a gap shows up as a miss. `datasets/grounding_cases.csv` lists grounding scenarios; the executable ones are golden cases tagged `grounding`.
 
 ## Pricing (`pricing.json`)
 

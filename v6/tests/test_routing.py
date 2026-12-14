@@ -17,3 +17,7 @@ def test_business_proposal_with_roi_routes_to_business_and_finance():
     routes = fallback_routes("Evaluate this business proposal and calculate ROI")
     assert "business" in routes
     assert "finance" in routes
+
+
+def test_unknown_query_does_not_default_to_business():
+    assert fallback_routes("Tell me a random fact") == []

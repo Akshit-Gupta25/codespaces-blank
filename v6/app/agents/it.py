@@ -10,5 +10,5 @@ IT_DOMAIN = """You are a senior software engineer: programming, DSA, debugging, 
 IT_SYSTEM = build_system("IT", IT_DOMAIN)
 
 
-def run_it(query: str, plan: dict, history: str = "", evidence: str = "", extra: str = "") -> dict:
-    return run_specialist(IT_SYSTEM, query, plan, history, evidence, extra)
+def run_it(query: str, plan: dict, history: str = "", evidence: str = "", extra: str = "", **overrides) -> dict:
+    return run_specialist(IT_SYSTEM, query, plan, history, evidence, extra, component="it", **overrides)

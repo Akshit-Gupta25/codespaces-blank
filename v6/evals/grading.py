@@ -11,6 +11,10 @@ from typing import Any
 
 from evals.dataset import Case
 
+# Statuses where the workflow produced an answer (reviewed or not), and the
+# statuses of requests stopped before any model call.
+ANSWERED = {"completed", "review_blocked", "needs_input", "partial"}
+GATED = {"blocked": "blocked", "clarification": "clarification_required", "out_of_scope": "out_of_scope"}
 _SKIP_KEYS = {"style", "mode", "depth", "confidence", "language", "priority", "kind", "ids", "url"}
 _DASHES = re.compile("[‐-―−]")
 _SPACES = re.compile("[    ]")
@@ -54,10 +58,14 @@ def _content_checks(case: Case, text: str) -> tuple[dict[str, bool | None], dict
 def grade(case: Case, record: dict[str, Any]) -> dict[str, Any]:
     """Grade one run record ('aura' or 'generalist' variant)."""
     outcome = record.get("outcome", {})
-    blocked = outcome.get("status") == "blocked"
-    checks: dict[str, bool | None] = {"outcome": (blocked if case.expected_outcome == "blocked" else outcome.get("status") in {"completed", "review_blocked"} and not record.get("error"))}
+    status = outcome.get("status")
+    if case.expected_outcome == "completed":
+        outcome_ok = status in ANSWERED and not record.get("error")
+    else:
+        outcome_ok = status == GATED[case.expected_outcome]
+    checks: dict[str, bool | None] = {"outcome": outcome_ok}
     details: dict[str, list[str]] = {"missing": [], "forbidden": []}
-    if case.expected_outcome == "blocked" or blocked or record.get("error"):
+    if case.expected_outcome != "completed" or status in GATED.values() or record.get("error"):
         checks.update({"agents": None, "mode": None, "depth": None, "includes": None, "excludes": None, "sources": None, "review": None})
         return {"checks": checks, "passed": all(v for v in checks.values() if v is not None), **details}
 

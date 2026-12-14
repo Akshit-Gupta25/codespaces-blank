@@ -101,7 +101,9 @@ def finalize_plan(raw: dict | None, query: str) -> dict:
     agents = raw.get("agents", [])
     if isinstance(agents, str):
         agents = [agents]
-    agents = list(dict.fromkeys(a for a in agents if isinstance(a, str) and a in VALID_AGENTS)) or fallback_routes(query)
+    agents = list(dict.fromkeys(a for a in agents if isinstance(a, str) and a in VALID_AGENTS))
+    if not agents:
+        agents = fallback_routes(query)
     mode = raw.get("mode") if raw.get("mode") in MODES else fallback_mode(query)
     depth = raw.get("depth") if raw.get("depth") in DEPTHS else fallback_depth(query)
     depth = explicit_depth(query) or depth
