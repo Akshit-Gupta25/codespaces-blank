@@ -17,9 +17,10 @@ from app.security.guards import inspect_input, redact_secrets
 from app.graph.workflow import run_workflow
 from app.rag.store import ingest_file, list_documents
 from app.planning import DEPTHS, depth_profile
+from app.scope.gate import scope_gate
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-app = FastAPI(title="AURA | Intelligent Multi-Agent Workspace", version="5.2.0", docs_url="/docs")
+app = FastAPI(title="AURA | Intelligent Multi-Agent Workspace", version="6.1.0", docs_url="/docs")
 # Same-origin UI is served by FastAPI. Keep the service bound to 127.0.0.1 for this unauthenticated local prototype.
 app.add_middleware(CORSMiddleware, allow_origins=["http://127.0.0.1:8000", "http://localhost:8000"], allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-Request-ID"])
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
@@ -51,14 +52,14 @@ async def request_logging_middleware(request: Request, call_next):
 
 @app.on_event("startup")
 async def startup_log():
-    logger.info("AURA 5.2 started | groq_configured=%s | tavily_configured=%s | postgres_configured=%s", bool(settings.groq_api_key), bool(settings.tavily_api_key), bool(settings.database_url))
+    logger.info("AURA 6.1 started | groq_configured=%s | tavily_configured=%s | postgres_configured=%s", bool(settings.groq_api_key), bool(settings.tavily_api_key), bool(settings.database_url))
 
 @app.get("/")
 def home(): return FileResponse(BASE_DIR / "static" / "index.html")
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "aura", "version": "5.2.0", "model": settings.groq_model, "depth_profiles": {d: {"agent_effort": depth_profile(d).agent_effort, "agent_tokens": depth_profile(d).agent_tokens, "judge_effort": depth_profile(d).judge_effort, "judge_tokens": depth_profile(d).judge_tokens} for d in DEPTHS}, "groq_configured": bool(settings.groq_api_key), "web_research_configured": bool(settings.tavily_api_key), "database_configured": bool(settings.database_url), "model_capacity": model_limiter.snapshot(), "truststore_enabled": bool(truststore_active), "truststore_configured": bool(truststore_configured)}
+    return {"status": "ok", "service": "aura", "version": "6.1.0", "model": settings.groq_model, "depth_profiles": {d: {"agent_effort": depth_profile(d).agent_effort, "agent_tokens": depth_profile(d).agent_tokens, "judge_effort": depth_profile(d).judge_effort, "judge_tokens": depth_profile(d).judge_tokens} for d in DEPTHS}, "groq_configured": bool(settings.groq_api_key), "web_research_configured": bool(settings.tavily_api_key), "database_configured": bool(settings.database_url), "model_capacity": model_limiter.snapshot(), "truststore_enabled": bool(truststore_active), "truststore_configured": bool(truststore_configured)}
 
 @app.get("/api/documents")
 def documents(): return {"documents": list_documents()}
@@ -84,10 +85,13 @@ def chat(payload: ChatRequest, request: Request):
     message = payload.message.strip()
     if len(message) > settings.max_input_chars: raise HTTPException(status_code=413, detail="Request is too long.")
     inspect_input(message)
+    history = [{"role": item.role, "content": item.content} for item in payload.history]
+    scope, gated = scope_gate(message, history)
+    if gated is not None:
+        return {**gated, "request_id": request_id, "conversation_id": payload.conversation_id}
     # History is passed through as-is; the workflow turns it into a plain-text
     # sliding window sized per call, and evidence is gathered after planning so
     # its volume can follow the planned depth.
-    history = [{"role": item.role, "content": item.content} for item in payload.history]
     try:
         result = run_workflow(message, history, payload.document_ids, payload.web_research)
         def redact_nested(value):
@@ -99,6 +103,7 @@ def chat(payload: ChatRequest, request: Request):
                 return {key: redact_nested(item) for key, item in value.items()}
             return value
         result["response"] = redact_nested(result.get("response", {}))
+        result["scope"] = scope
         result["request_id"] = request_id
         result["conversation_id"] = payload.conversation_id
         return result

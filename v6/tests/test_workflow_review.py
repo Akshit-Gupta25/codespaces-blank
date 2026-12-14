@@ -46,18 +46,18 @@ def test_multi_agent_sections_are_tagged_and_not_duplicated(monkeypatch):
 def test_pipeline_scales_effort_and_builds_sources_from_citations(monkeypatch):
     calls = []
 
-    def fake_router(system, user, purpose="agent", effort=None, max_tokens=None):
+    def fake_router(system, user, purpose="agent", effort=None, max_tokens=None, **kw):
         calls.append(("router", effort, max_tokens, user))
         return json.dumps({"agents": ["finance"], "mode": "data", "depth": "standard", "reason": "records"})
 
-    def fake_agent(system, user, purpose="agent", effort=None, max_tokens=None):
+    def fake_agent(system, user, purpose="agent", effort=None, max_tokens=None, **kw):
         calls.append(("agent", effort, max_tokens, user))
         return json.dumps({"summary": "Two transactions failed [T1] [T2].", "sections": [
             {"heading": "Data points", "style": "data", "items": [
                 {"label": "Failed", "value": "TXN-A", "source": "T1"}, {"label": "Failed", "value": "TXN-B", "source": "[T2]"}]}],
             "confidence": "high", "follow_up": None})
 
-    def fake_judge(system, user, purpose="agent", effort=None, max_tokens=None):
+    def fake_judge(system, user, purpose="agent", effort=None, max_tokens=None, **kw):
         calls.append(("judge", effort, max_tokens, user))
         return json.dumps({"approved": True, "issues": []})
 
@@ -104,16 +104,16 @@ def _wire(monkeypatch, judge_verdicts, agent_answers):
     """Fake router, specialist and judge calls; returns the recorded calls."""
     calls = []
 
-    def fake_router(system, user, purpose="agent", effort=None, max_tokens=None):
+    def fake_router(system, user, purpose="agent", effort=None, max_tokens=None, **kw):
         calls.append(("router", user))
         return json.dumps({"agents": ["it"], "mode": "explain", "depth": "standard", "reason": "r",
                            "intent": "Understand binary search", "criteria": ["includes runnable Python code"]})
 
-    def fake_agent(system, user, purpose="agent", effort=None, max_tokens=None):
+    def fake_agent(system, user, purpose="agent", effort=None, max_tokens=None, **kw):
         calls.append(("agent", user))
         return json.dumps(agent_answers.pop(0))
 
-    def fake_judge(system, user, purpose="agent", effort=None, max_tokens=None):
+    def fake_judge(system, user, purpose="agent", effort=None, max_tokens=None, **kw):
         calls.append(("judge", user))
         return json.dumps(judge_verdicts.pop(0))
 

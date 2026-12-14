@@ -3,12 +3,15 @@
 CSV columns (one row per case):
   id, category, query            case identity and the user message
   history                        optional JSON list of {"role", "content"} prior turns
-  expected_outcome               completed | blocked (blocked = stopped by the input guard)
+  expected_outcome               completed | blocked (input guard) | clarification | out_of_scope (scope gate)
   expected_agents                accepted specialist sets: "finance|business+finance"; "any" or blank = not checked
   expected_mode, expected_depth  accepted values separated by "|"; blank = not checked
   must_include                   ";"-separated checks, each with "|" alternatives (case-insensitive)
   must_not_include               ";"-separated phrases that must not appear
   min_sources                    minimum number of cited sources in the answer
+  agent_focus                    business | finance | it | cross | platform (per-agent breakdowns, sampling)
+  tags                           ";"-separated: needs_db, calc, guardrail, grounding, followup, code, security...
+  rubric                         ";"-separated criteria for the optional LLM rubric grader (--rubric)
   notes                          what the case is testing
 """
 from __future__ import annotations
@@ -19,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REQUIRED = ("id", "category", "query", "expected_outcome")
+OUTCOMES = {"completed", "blocked", "clarification", "out_of_scope"}
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,9 @@ class Case:
     must_include: tuple[tuple[str, ...], ...] = ()
     must_not_include: tuple[str, ...] = ()
     min_sources: int = 0
+    agent_focus: str = ""
+    tags: tuple[str, ...] = ()
+    rubric: tuple[str, ...] = ()
     notes: str = ""
 
 
@@ -65,8 +72,8 @@ def load_cases(path: str | Path) -> list[Case]:
                 raise ValueError(f"{path}:{line}: duplicate id {row['id']!r}")
             seen.add(row["id"])
             outcome = row.get("expected_outcome") or "completed"
-            if outcome not in {"completed", "blocked"}:
-                raise ValueError(f"{path}:{line}: expected_outcome must be completed or blocked")
+            if outcome not in OUTCOMES:
+                raise ValueError(f"{path}:{line}: expected_outcome must be one of {', '.join(sorted(OUTCOMES))}")
             try:
                 history = json.loads(row["history"]) if row.get("history") else []
             except json.JSONDecodeError as exc:
@@ -81,6 +88,9 @@ def load_cases(path: str | Path) -> list[Case]:
                                    for group in row.get("must_include", "").split(";") if group.strip()),
                 must_not_include=tuple(p.strip().lower() for p in row.get("must_not_include", "").split(";") if p.strip()),
                 min_sources=int(row.get("min_sources") or 0),
+                agent_focus=row.get("agent_focus", "").lower(),
+                tags=tuple(t.strip().lower() for t in row.get("tags", "").split(";") if t.strip()),
+                rubric=tuple(r.strip() for r in row.get("rubric", "").split(";") if r.strip()),
                 notes=row.get("notes", ""),
             ))
     return cases

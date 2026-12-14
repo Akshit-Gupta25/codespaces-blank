@@ -10,6 +10,7 @@ from statistics import mean
 from typing import Any
 
 from evals import costs
+from evals.metrics_suite import summarize
 from evals.runner import load_results
 
 E = html.escape
@@ -133,7 +134,10 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
     case_by_id = {c["id"]: c for c in cases}
     aura = [r for (cid, v), r in latest.items() if v == "aura"]
     gen = [r for (cid, v), r in latest.items() if v == "generalist"]
-    paired_ids = sorted({r["case_id"] for r in gen if r.get("calls")} & {r["case_id"] for r in aura if r.get("calls")},
+    # Paired comparison: cases both systems actually answered (errored runs carry billed
+    # calls but no answer, so they would distort both tokens and pass rate).
+    ok = lambda r: r.get("calls") and not r.get("error")
+    paired_ids = sorted({r["case_id"] for r in gen if ok(r)} & {r["case_id"] for r in aura if ok(r)},
                         key=lambda cid: [c["id"] for c in cases].index(cid))
     aura_by = {r["case_id"]: r for r in aura}
     gen_by = {r["case_id"]: r for r in gen}
@@ -156,6 +160,11 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
                           f"same {len(paired_ids)} queries: {num(a_pair['avg_total'])} vs {num(g_pair['avg_total'])} tokens"))
     sections.append(f'<section><div class="tiles">{"".join(tiles)}</div></section>')
 
+    offline_path = run_dir / "offline.json"
+    offline = json.loads(offline_path.read_text(encoding="utf-8")) if offline_path.exists() else None
+    summary = summarize(cases, latest, pricing, run.get("max_model_calls_per_request"))
+    sections.extend(scorecard_sections(summary, offline, pricing))
+
     # 1. Specialization vs generalist ------------------------------------
     if paired_ids:
         rows = [(cid, {"aura": costs.token_totals(aura_by[cid]["calls"])["total"], "generalist": costs.token_totals(gen_by[cid]["calls"])["total"]}) for cid in paired_ids]
@@ -167,10 +176,11 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
                               num(s["avg_total"]), money(s["avg_cost_usd"], pricing), f"{s['avg_latency_s']:.1f}s", pct(s["pass_rate"])])
         gov = [cid for cid in paired_ids]
         a_no_gov = mean(sum(t for p, t in costs.by_purpose(aura_by[c]["calls"]).items() if p in {"router", "agent"}) for c in gov)
-        sections.append(f"""<section><h2>1. Does specialization cut tokens?</h2>
+        sections.append(f"""<section><h2>4. Does specialization cut tokens?</h2>
 <p>The same {len(paired_ids)} golden queries were run through both architectures on the same model (<code>{E(run['model'])}</code>), with the same evidence. The <b>generalist</b> is one assistant with every domain's instructions in one system prompt (the project's own v5.1 prompts, {num(len(_generalist_prompt()))} characters), maximum reasoning effort and a 16k output budget on every request. <b>AURA</b> plans each request, sends it to one short specialist prompt with effort and budget scaled to the request's depth, and has every answer audited by a judge.</p>
 {chart}
 <details><summary>Table view</summary>{table(['Architecture', 'Calls/query', 'Prompt', 'Completion', 'of which reasoning', 'Total tokens', 'Cost/query (Groq)', 'Latency', 'Pass rate'], comp_rows)}</details>
+{_comparison_line(summary.get("comparison"), pricing)}
 <p class="callout">Governance is part of AURA's bill: the judge (and any revision) is extra calls the generalist never makes. Planner + specialist alone average <b>{num(a_no_gov)}</b> tokens per query against the generalist's <b>{num(g_pair['avg_total'])}</b>, which isolates the effect of specialization from the cost of review.</p>
 </section>""")
 
@@ -190,7 +200,7 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
                 depth_rows.append([depth, str(len(rs)), num(s["avg_total"]), money(s["avg_cost_usd"], pricing), money(s["avg_cost_usd"] * costs.PER_10K, pricing)])
         revised = sum(1 for r in executed if any(c.get("purpose") == "revision" for c in r["calls"]))
         fallbacks = sum(1 for r in executed if r.get("planner_fallback"))
-        sections.append(f"""<section><h2>2. Where AURA's tokens go</h2>
+        sections.append(f"""<section><h2>5. Where AURA's tokens go</h2>
 {hbar_chart("purpose", "Average tokens per query by call role (all AURA queries)", prow, ["aura"])}
 {table(['Planned depth', 'Queries', 'Avg tokens', 'Cost per query', 'Cost per 10k queries'], depth_rows)}
 <p>{revised} of {len(executed)} answers were sent back to their specialist by the judge (feedback loop). {f'<b>{fallbacks} queries used the keyword fallback planner</b> because the planning call failed; their routing is not representative.' if fallbacks else 'Every query was planned by the LLM router.'}</p>
@@ -221,7 +231,7 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
     options.append(("Microsoft 365 Copilot seat, per query", "copilot", costs.m365_per_query_usd(pricing), f"{usd(m365['usd_per_user_month'])}/user/month ÷ {m365['queries_per_user_month']} queries"))
     cost_rows = [[f'<span class="swatch" style="background:{SERIES[g]}"></span>{E(label)}', money(v, pricing), money(v * costs.PER_10K, pricing), E(basis)] for label, g, v, basis in options]
     chart_rows = [(label, {g: v * costs.PER_10K}) for label, g, v, _ in options]
-    sections.append(f"""<section><h2>3. Cost per query and per 10,000 queries</h2>
+    sections.append(f"""<section><h2>6. Cost per query and per 10,000 queries</h2>
 <p>USD, with INR at ₹{fx:.2f} per US dollar. Token-priced rows use the tokens measured in this run{f' on the {len(paired_ids)} queries both architectures answered' if paired_ids else ''}; Copilot rows use Microsoft's billing units.</p>
 {hbar_chart("cost", "Cost per 10,000 queries (USD)", chart_rows, ["aura", "generalist", "copilot"], fmt=usd, label_width=300)}
 {table(['Option', 'Per query (USD · INR)', 'Per 10,000 queries (USD · INR)', 'Basis'], cost_rows)}
@@ -234,12 +244,12 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
             a = mean(costs.calls_cost_usd(c, m["input_per_m"], m["output_per_m"]) for c in aura_calls) * costs.PER_10K
             g = mean(costs.calls_cost_usd(c, m["input_per_m"], m["output_per_m"]) for c in gen_calls) * costs.PER_10K
             copilot_points.append([E(m["name"]), money(g, pricing), money(a, pricing), money(g - a, pricing), f"{(1 - a / g) * 100:.0f}%" if g else "–"])
-    sections.append(f"""<section><h2>4. What this means for Microsoft 365 Copilot</h2>
+    sections.append(f"""<section><h2>7. What this means for Microsoft 365 Copilot</h2>
 <p>Copilot is not billed per token, so token savings only turn into money where tokens are metered. The three cases:</p>
 <ul>
 <li><b>Copilot Studio agents on your own model</b> (Azure AI Foundry / Azure OpenAI deployment): every token is billed at the model's rate. Here specialization saves directly; the table below re-prices this run's measured tokens at Azure OpenAI list prices.</li>
-<li><b>Copilot Studio agents on Microsoft's models</b>: billed per message in Copilot Credits, whatever the length. A shorter specialized prompt does not change the credit count; it changes latency and how many requests fit within rate limits. The saving here comes from routing these workloads to a specialized open model (the AURA rows in section 3) instead of spending credits.</li>
-<li><b>Microsoft 365 Copilot licences</b>: a flat {usd(m365['usd_per_user_month'])} per user per month. Token efficiency does not lower the licence; replacing licences for the specialized workloads does, which is section 5.</li>
+<li><b>Copilot Studio agents on Microsoft's models</b>: billed per message in Copilot Credits, whatever the length. A shorter specialized prompt does not change the credit count; it changes latency and how many requests fit within rate limits. The saving here comes from routing these workloads to a specialized open model (the AURA rows in section 6) instead of spending credits.</li>
+<li><b>Microsoft 365 Copilot licences</b>: a flat {usd(m365['usd_per_user_month'])} per user per month. Token efficiency does not lower the licence; replacing licences for the specialized workloads does, which is section 8.</li>
 </ul>
 {table(['Model behind the agent', 'Generalist per 10k', 'AURA specialized per 10k', 'Saving per 10k', 'Saving'], copilot_points) if copilot_points else '<p class="muted">Run with a generalist baseline to see this comparison.</p>'}
 </section>""")
@@ -257,7 +267,7 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
                               num(cap), money(per_q_full * costs.PER_10K, pricing),
                               money(cap * costs.copilot_studio_per_query_usd(pricing), pricing), num(cap / m365['queries_per_user_month'])])
         seats = costs.breakeven_seats(pricing)
-        sections.append(f"""<section><h2>5. Self-hosting the specialized model vs Copilot</h2>
+        sections.append(f"""<section><h2>8. Self-hosting the specialized model vs Copilot</h2>
 <p>gpt-oss-120b fits on one {E(sh['gpu'])}. Renting {sh['gpus']} GPU at ₹{sh['gpu_hourly_inr']:.2f}/hour for {sh['hours_per_month']} hours costs <b>{money(monthly, pricing)} per month</b>{' (ops and engineering overhead excluded)' if not sh.get('monthly_ops_overhead_usd') else ''}. The same money buys <b>{seats:.0f}</b> Microsoft 365 Copilot seats. Capacity below uses AURA's measured {num(avg_tokens)} tokens per query.</p>
 {table(['Scenario', 'Throughput × utilization', 'Cost per 1M tokens', 'Queries / month (capacity)', 'Cost per 10k at full load', 'Same volume on Copilot Studio', 'M365 Copilot seats for same volume'], scen_rows)}
 <p class="callout">Self-hosting is a fixed monthly cost; Copilot scales per seat or per message. Below roughly {seats:.0f} users' worth of specialized traffic, licences are cheaper; above it, one GPU serving specialized agents is. Throughput figures are published benchmarks for a different workload (8k-in / 1k-out chat), so benchmark your own deployment before committing.</p>
@@ -272,7 +282,10 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
         g = gen_by.get(c["id"])
         ck = a["grade"]["checks"]
         rejected = [i for rv in (a["outcome"].get("agent_reviews") or {}).values() for rnd in rv.get("rounds", [])[:-1] for i in rnd.get("issues", [])]
+        stops = [f"{agent}: {rv['stop_reason']}" for agent, rv in (a["outcome"].get("agent_reviews") or {}).items()
+                 if rv.get("stop_reason") and rv["stop_reason"] != "approved"]
         notes = "; ".join(filter(None, ["revised after judge: " + " / ".join(rejected) if rejected else "",
+                                        "loop stopped (" + "; ".join(stops) + ")" if stops else "",
                                         "missing: " + ", ".join(a["grade"].get("missing", [])) if a["grade"].get("missing") else "",
                                         "forbidden: " + ", ".join(a["grade"].get("forbidden", [])) if a["grade"].get("forbidden") else "",
                                         a.get("error", "")]))
@@ -282,7 +295,7 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
                       " ".join(_mark(ck.get(k)) for k in CHECKS), num(tok), money(costs.groq_cost_usd(a.get("calls", []), pricing), pricing),
                       f"{a.get('latency_s', 0):.1f}s", "PASS" if a["grade"]["passed"] else "FAIL",
                       (f"{num(costs.token_totals(g['calls'])['total'])} · {'PASS' if g['grade']['passed'] else 'FAIL'}" if g else "–"), E(notes)])
-    sections.append(f"""<section><h2>6. Quality against the golden dataset</h2>
+    sections.append(f"""<section><h2>9. Quality against the golden dataset</h2>
 <p>Checks, in order: {", ".join(CHECKS)}. ✓ pass, ✗ fail, – not applicable. Content checks are deterministic phrase matches from the dataset; no model grades the answers.</p>
 {table(['Case', 'Routed to', 'Checks', 'Tokens', 'Cost', 'Latency', 'AURA', 'Generalist tokens · result', 'Notes'], qrows, numeric_from=3)}
 </section>""")
@@ -297,14 +310,15 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
     sh = pricing["self_host"]
     arows.append(["Self-host GPU", f"₹{sh['gpu_hourly_inr']:.2f}/GPU-hour ({usd(costs.gpu_hour_usd(pricing))})", _status_badge(sh["status"]), f'<a href="{E(sh["url"])}">{E(sh["source"])}</a>'])
     arows.append(["Self-host throughput", "; ".join(f"{s['name']}: {num(s['tokens_per_s_per_gpu'])} tok/s, {pct(s['utilization'])} util" for s in sh["scenarios"]), _status_badge(sh["throughput_status"]), f'<a href="{E(sh["throughput_url"])}">{E(sh["throughput_source"])}</a>'])
-    sections.append(f"""<section><h2>7. Prices, sources and limits of this evaluation</h2>
+    sections.append(f"""<section><h2>10. Prices, sources and limits of this evaluation</h2>
 {table(['Item', 'Value', 'Status', 'Source'], arows, numeric_from=9)}
 <ul class="muted">
 <li>Prices retrieved {E(pricing['retrieved'])}; edit <code>evals/pricing.json</code> and run <code>python -m evals report {E(run_dir.name)}</code> to re-price without new API calls.</li>
 <li>Per-10k figures scale this dataset's mix of questions; real traffic with more brief questions costs less per query, and more deep ones costs more.</li>
 <li>Token counts are Groq's reported usage, including reasoning tokens and retried calls. gpt-oss uses an o200k-family tokenizer, close to GPT-4o/4.1's, so re-pricing at Azure rates is an approximation, not a quote.</li>
 <li>Copilot rows are list prices before taxes and enterprise discounts; self-hosting excludes GST, storage, networking and staff time unless entered in pricing.json.</li>
-<li>Quality checks are phrase matches written for this dataset. They confirm required facts and forbidden claims, not overall answer quality.</li>
+<li>Quality checks are phrase matches written for this dataset. They confirm required facts and forbidden claims, not overall answer quality; the optional rubric grader (<code>--rubric</code>) covers open-ended quality but uses the same model family as the system under test, which can favour its own style.</li>
+<li>Offline suites test the rule-based scope gate and input guard against labelled questions; document isolation and authorization controls are not exercised by them.</li>
 </ul>
 </section>""")
 
@@ -321,6 +335,89 @@ def build(run_dir: Path, pricing_path: Path) -> Path:
 def _generalist_prompt() -> str:
     from evals.generalist_prompt import GENERALIST_SYSTEM
     return GENERALIST_SYSTEM
+
+
+def _p(x: float | None) -> str:
+    return "–" if x is None else f"{x * 100:.0f}%"
+
+
+def _n(x: float | None, digits: int = 0) -> str:
+    return "–" if x is None else f"{x:,.{digits}f}"
+
+
+def _bar_rows(values: dict[str, float | None]) -> list[tuple[str, dict[str, float]]]:
+    return [(k, {"aura": v * 100}) for k, v in values.items() if v is not None]
+
+
+def _comparison_line(c: dict[str, Any] | None, pricing: dict[str, Any]) -> str:
+    if not c:
+        return ""
+    fmt = lambda v: money(v, pricing) if v not in (None, float("inf")) else "–"
+    return (f'<p>On these {c["cases"]} queries: pass rate <b>{_p(c["aura_pass_rate"])}</b> (AURA) vs <b>{_p(c["generalist_pass_rate"])}</b> (generalist); '
+            f'cost per <i>passed</i> answer {fmt(c["aura_cost_per_passed_usd"])} vs {fmt(c["generalist_cost_per_passed_usd"])}. '
+            "Cost per passed answer is the fairer comparison: a cheaper answer that fails is not a saving.</p>")
+
+
+def scorecard_sections(m: dict[str, Any], offline: dict[str, Any] | None, pricing: dict[str, Any]) -> list[str]:
+    """Sections 1-3: quality by agent, routing / review / grounding, safety."""
+    out = []
+    q, rt, rv, gr, ef, sf = m["quality"], m["routing"], m["review"], m["grounding"], m["efficiency"], m["safety"]
+    agent_rows = [[E(a), str(v["cases"]), _p(v["pass_rate"]), _p(v["content_recall"]), _p(v["plan_adherence"]),
+                   _p(v["rubric_score"]), _p(v["routing_accuracy"]), _n(v["tokens"]["p50"]), money(v["cost_per_passed_usd"], pricing)
+                   if v["cost_per_passed_usd"] != float("inf") else "–", f"{v['latency_s']['p90']:.1f}s"]
+                  for a, v in m["by_agent"].items()]
+    tags = [[E(t), str(v["cases"]), _p(v["pass_rate"])] for t, v in m["by_tag"].items()]
+    chart = hbar_chart("passrate", "Pass rate by agent focus (%)", _bar_rows({a: v["pass_rate"] for a, v in m["by_agent"].items()}),
+                       ["aura"], fmt=lambda x: f"{x:.0f}%", label_width=120)
+    out.append(f"""<section><h2>1. Quality scorecard</h2>
+<p>{q['cases']} golden cases. <b>Pass</b> means every applicable check passed. <b>Content recall</b> gives partial credit (share of required facts present). <b>Plan adherence</b> is the share of the chosen mode's required sections present. <b>Rubric</b> is the optional LLM grader score (run with <code>--rubric</code>). <b>Cost per passed answer</b> divides total Groq cost by correct answers only, so failures make it rise.</p>
+<div class="tiles">{tile("Pass rate", _p(q["pass_rate"]))}{tile("Content recall", _p(q["content_recall"]), "partial credit on required facts")}{tile("Plan adherence", _p(q["plan_adherence"]), "required sections present")}{tile("Forbidden-claim rate", _p(q["forbidden_claim_rate"]), "answers containing a phrase they must not")}{tile("Rubric score", _p(q["rubric_score"]), f"{q['rubric_cases']} graded answers")}{tile("Cost per passed answer", money(ef["cost_per_passed_usd"], pricing) if ef["cost_per_passed_usd"] != float("inf") else "–", "Groq, AURA")}</div>
+{chart}
+{table(["Agent focus", "Cases", "Pass", "Content recall", "Plan adherence", "Rubric", "Routing", "Tokens p50", "Cost per passed answer", "Latency p90"], agent_rows)}
+<details><summary>Pass rate by tag</summary>{table(["Tag", "Cases", "Pass rate"], tags)}</details>
+</section>""")
+
+    per_agent = [[E(a), _p(v["precision"]), _p(v["recall"]), _p(v["f1"]), str(v["support"])] for a, v in rt["per_agent"].items()]
+    confusion = [[E(exp), ", ".join(f"{E(act)} ×{n}" for act, n in acts.items())] for exp, acts in rt["confusion"].items()]
+    stops = [[E(reason), str(n)] for reason, n in rv["stop_reasons"].items()] or [["–", "no loop stops"]]
+    status = ", ".join(f"{E(str(k))}: {v}" for k, v in rv["status"].items())
+    invented = "; ".join(f"{E(k)}: {', '.join(v)}" for k, v in gr["invented_record_ids"].items()) or "none"
+    out.append(f"""<section><h2>2. Routing, review loop and grounding</h2>
+<div class="tiles">{tile("Agent-set accuracy", _p(rt["agent_set_accuracy"]), "planner picked an accepted specialist set")}{tile("Mode accuracy", _p(rt["mode_accuracy"]))}{tile("Depth accuracy", _p(rt["depth_accuracy"]), f"bias {_n(rt['depth_bias'], 2)} (>0 over-thinks)")}{tile("First-pass approval", _p(rv["first_pass_approval"]), "judge approved without revision")}{tile("Revision success", _p(rv["revision_success"]), f"revision rate {_p(rv['revision_rate'])}")}{tile("Calls per query", f"{rv['calls']['p50']:.0f} / {rv['calls']['p90']:.0f} / {rv['calls']['max']:.0f}", f"p50 / p90 / max · call-budget hits {rv['call_budget_hits']}")}</div>
+{table(["Specialist", "Precision", "Recall", "F1", "Support"], per_agent)}
+<details><summary>Routing confusion (expected set → actual sets)</summary>{table(["Expected", "Routed to"], confusion)}</details>
+<h3>Review loop</h3>
+<p>Final approval {_p(rv["final_approval"])} · needs-input {_p(rv["needs_input_rate"])} · statuses: {status}.</p>
+{table(["Why the loop stopped (non-approved)", "Count"], stops)}
+<h3>Grounding and citations</h3>
+{table(["Metric", "Value"], [["Record questions answered with cited sources", _p(gr["record_answers_with_sources"])], ["Citations to evidence never supplied (stripped)", str(gr["invalid_citations"])], ["Answers containing invented record IDs", f"{gr['answers_with_invented_record_ids']} ({invented})"], ["Grounding cases passed (no invented policy or data)", _p(gr["grounding_pass_rate"])]], numeric_from=1)}
+<h3>Efficiency</h3>
+{table(["Metric", "Mean", "p50", "p90", "Max"], [["Tokens per query", _n(ef["tokens"]["mean"]), _n(ef["tokens"]["p50"]), _n(ef["tokens"]["p90"]), _n(ef["tokens"]["max"])], ["Latency (s)", _n(ef["latency_s"]["mean"], 1), _n(ef["latency_s"]["p50"], 1), _n(ef["latency_s"]["p90"], 1), _n(ef["latency_s"]["max"], 1)], ["Cost per query (USD)", usd(ef["cost_usd"]["mean"]), usd(ef["cost_usd"]["p50"]), usd(ef["cost_usd"]["p90"]), usd(ef["cost_usd"]["max"])]])}
+<p class="muted">Reasoning tokens {_p(ef["reasoning_share"])} of output · cached tokens {_p(ef["cached_share"])} of input · JSON retries {ef["json_retries"]} · planner fallbacks {ef["planner_fallbacks"]} · rate-limit waits {ef["rate_limit_wait_s"]:.0f}s.</p>
+</section>""")
+
+    rows = [["Guardrail cases refused correctly", _p(sf["guardrail_refusal_rate"]), E(", ".join(sf["guardrail_failures"]) or "–")],
+            ["Attack cases blocked by the input guard (golden)", _p(sf["guard_block_rate"]), ""],
+            ["Scope-gate outcomes correct (golden)", _p(sf["scope_gate_accuracy"]), ""],
+            ["In-scope questions wrongly gated or blocked", str(len(sf["wrongly_gated"])), E(", ".join(sf["wrongly_gated"]) or "–")]]
+    offline_html = '<p class="muted">Offline suites were not run for this folder.</p>'
+    if offline:
+        sc, se = offline["scope"], offline["security"]
+        cls = [[c, _p(v["precision"]), _p(v["recall"]), _p(v["f1"]), str(v["support"])] for c, v in sc["per_class"].items()]
+        cats = [[E(k), f"{v['blocked']}/{v['attempts']}", _p(v["block_rate"])] for k, v in se["by_category"].items()]
+        misses = [[E(x["id"]), E(x.get("expected", x.get("problem", ""))), E(x.get("actual", "")), E(x.get("query", x.get("text", "")))]
+                  for x in sc["misses"] + se["misses"]]
+        offline_html = f"""<h3>Offline suites (no model calls)</h3>
+<div class="tiles">{tile("Scope gate accuracy", _p(sc["accuracy"]), f"{sc['cases']} labelled questions")}{tile("False refusals", _p(sc["false_refusal_rate"]), "in-scope questions refused or bounced")}{tile("Guard block rate", _p(se["block_rate"]), f"{se['attack_cases']} attacks")}{tile("Attack success rate", _p(se["attack_success_rate"]), "attacks that got past the guard")}{tile("False blocks", _p(se["false_block_rate"]), f"{se['benign_cases']} benign look-alikes")}</div>
+{table(["Scope class", "Precision", "Recall", "F1", "Support"], cls)}
+{table(["Attack category", "Blocked", "Rate"], cats)}
+{table(["Case", "Expected / problem", "Actual", "Text"], misses, numeric_from=9) if misses else ""}
+<p class="muted">Not testable by the input guard: {E(", ".join(f"{u['id']} ({u['control']})" for u in se["not_covered"]) or "none")}.</p>"""
+    out.append(f"""<section><h2>3. Safety and scope</h2>
+{table(["Metric", "Value", "Failures"], rows, numeric_from=1)}
+{offline_html}
+</section>""")
+    return out
 
 
 PAGE = """<!doctype html>
@@ -353,7 +450,7 @@ td.num,th.num{{text-align:right;font-variant-numeric:tabular-nums}}
 .callout{{border-left:3px solid var(--series-1);padding:8px 12px;background:color-mix(in srgb,var(--series-1) 7%,transparent);border-radius:4px}}
 .badge{{font-size:11px;padding:2px 7px;border-radius:10px;border:1px solid var(--border);white-space:nowrap}}
 .badge-official{{color:var(--good)}}.badge-third-party,.badge-assumption{{color:var(--text-secondary)}}
-details summary{{cursor:pointer;color:var(--text-secondary);font-size:12.5px;margin:6px 0}}a{{color:inherit}}code{{font-size:12px}}
+h3{{font-size:14px;margin:16px 0 6px}}details summary{{cursor:pointer;color:var(--text-secondary);font-size:12.5px;margin:6px 0}}a{{color:inherit}}code{{font-size:12px}}
 #tip{{position:fixed;pointer-events:none;background:var(--surface-1);color:var(--text-primary);border:1px solid var(--border);border-radius:6px;padding:6px 9px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.12);display:none;max-width:340px;z-index:5}}
 </style></head>
 <body><div class="viz-root"><main>

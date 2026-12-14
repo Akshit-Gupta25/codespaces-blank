@@ -70,8 +70,10 @@ def build_user(query: str, plan: dict[str, Any], history: str, evidence: str, ex
     return "\n\n".join(parts)
 
 
-def run_specialist(system: str, query: str, plan: dict[str, Any], history: str, evidence: str, extra: str = "") -> dict[str, Any]:
+def run_specialist(system: str, query: str, plan: dict[str, Any], history: str, evidence: str, extra: str = "",
+                   component: str = "", effort: str | None = None, max_tokens: int | None = None) -> dict[str, Any]:
+    """`effort` / `max_tokens` override the depth profile (revisions run leaner)."""
     profile = depth_profile(plan["depth"])
     raw = invoke_text(system, build_user(query, plan, history, evidence, extra), purpose="revision" if extra else "agent",
-                      effort=profile.agent_effort, max_tokens=profile.agent_tokens)
+                      effort=effort or profile.agent_effort, max_tokens=max_tokens or profile.agent_tokens, component=component)
     return normalize_answer(as_json_object(raw), profile)

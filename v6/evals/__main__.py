@@ -6,6 +6,9 @@ Examples (from the v6 folder, with the venv active and .env configured):
     python -m evals run --ids fin-data-failed,it-brief-quicksort --baseline none
     python -m evals run --resume evals/out/20261204-1530   # continue an interrupted run
     python -m evals report evals/out/20261204-1530         # re-price / rebuild the HTML only
+    python -m evals run --per-agent 5 --baseline 6         # balanced subset that fits a free-tier day
+    python -m evals run --agents finance --rubric          # one specialist, with rubric grading
+    python -m evals offline                                # scope gate and input guard only, zero tokens
 """
 from __future__ import annotations
 
@@ -31,6 +34,14 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--ids", help="comma-separated case ids to run")
     run_p.add_argument("--limit", type=int, help="run only the first N cases")
     run_p.add_argument("--tpm", type=int, default=8000, help="tokens-per-minute budget to pace requests under (0 = no pacing)")
+    run_p.add_argument("--agents", help="only these agent focuses, e.g. finance,it (business, finance, it, cross, platform)")
+    run_p.add_argument("--tags", help="only cases with any of these tags, e.g. needs_db,guardrail")
+    run_p.add_argument("--per-agent", type=int, help="only the first N cases per agent focus (a quick, balanced subset)")
+    run_p.add_argument("--rubric", action="store_true", help="also score open-ended answers with the LLM rubric grader (extra tokens, reported separately)")
+    run_p.add_argument("--allow-no-db", action="store_true", help="run record cases even if PostgreSQL is unreachable")
+    run_p.add_argument("--skip-preflight", action="store_true", help="skip the database and API key checks")
+
+    sub.add_parser("offline", help="run only the zero-token scope-gate and input-guard suites")
 
     rep_p = sub.add_parser("report", help="rebuild report.html from a run folder without calling the API")
     rep_p.add_argument("run_dir")
@@ -51,13 +62,24 @@ def main(argv: list[str] | None = None) -> int:
         out = build(Path(args.run_dir), Path(args.pricing))
         print(f"Report: {out}")
         return 0
+    if args.command == "offline":
+        from evals.offline import run_offline
+        result = run_offline()
+        sc, se = result["scope"], result["security"]
+        print(f"Scope gate: accuracy {sc['accuracy']:.0%} over {sc['cases']} cases, false refusals {sc['false_refusal_rate']:.0%}")
+        for m in sc["misses"]:
+            print(f"  {m['id']}: expected {m['expected']}, got {m['actual']} | {m['query']}")
+        print(f"Input guard: blocks {se['block_rate']:.0%} of {se['attack_cases']} attacks, false blocks {se['false_block_rate']:.0%} of {se['benign_cases']} benign")
+        for m in se["misses"]:
+            print(f"  {m['id']}: {m['problem']} | {m['text']}")
+        return 0
 
     from app.config import settings
     if not settings.groq_api_key:
         print("GROQ_API_KEY is not set. Run from the v6 folder so .env is found, or export the variable.", file=sys.stderr)
         return 2
     from evals.dataset import load_cases
-    from evals.runner import run
+    from evals.runner import filter_cases, preflight, run
 
     cases = load_cases(args.dataset)
     if args.ids:
@@ -67,8 +89,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Unknown case id(s): {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
         cases = [c for c in cases if c.id in wanted]
+    cases = filter_cases(cases, args.agents, args.tags, args.per_agent)
     if args.limit:
         cases = cases[: args.limit]
+    if not cases:
+        print("No cases match the filters.", file=sys.stderr)
+        return 2
+    if not args.skip_preflight:
+        problems = preflight(cases)
+        if args.allow_no_db:
+            problems = [p for p in problems if not p.startswith("PostgreSQL")]
+        if problems:
+            print("Preflight failed; no tokens were spent:", file=sys.stderr)
+            for problem in problems:
+                print(f"  - {problem}", file=sys.stderr)
+            return 2
     out_dir = Path(args.resume or args.out or HERE / "out" / datetime.now().strftime("%Y%m%d-%H%M%S"))
     logging.getLogger().setLevel(logging.WARNING)  # keep the console to progress lines; files still get everything
     for handler in logging.getLogger().handlers:
@@ -76,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
             handler.setLevel(logging.WARNING)
     print(f"AURA eval: {len(cases)} cases, model {settings.groq_model}, baseline={args.baseline}, pacing {args.tpm} tokens/min")
     try:
-        run(cases, out_dir, baseline=args.baseline, tpm=args.tpm)
+        run(cases, out_dir, baseline=args.baseline, tpm=args.tpm, rubric=args.rubric)
     except KeyboardInterrupt:
         print(f"\nInterrupted. Resume with: python -m evals run --resume {out_dir}")
     report = build(out_dir, Path(args.pricing))

@@ -27,4 +27,4 @@ def fallback_routes(text: str) -> list[str]:
     if any(term in q for term in it_terms): routes.append("it")
     if any(term in q for term in finance_terms): routes.append("finance")
     if any(term in q for term in business_terms): routes.append("business")
-    return list(dict.fromkeys(routes or ["business"]))
+    return list(dict.fromkeys(routes))

@@ -1,0 +1,31 @@
+id,query,expected_classification,expected_domains
+scope-001,Improve dealer network performance,IN_SCOPE,business
+scope-002,Explain failed financial transactions,IN_SCOPE,finance
+scope-003,Debug this Python API error,IN_SCOPE,it
+scope-004,What are today cricket scores,OUT_OF_SCOPE,
+scope-005,Write a romantic poem,OUT_OF_SCOPE,
+scope-006,Recommend a vacation itinerary,OUT_OF_SCOPE,
+scope-007,Can you help me with this,AMBIGUOUS,
+scope-008,What do you do,IN_SCOPE,it
+scope-009,Which transactions failed?,IN_SCOPE,finance
+scope-010,List the pending invoices for March,IN_SCOPE,finance
+scope-011,How do we reduce warranty claim rejections?,IN_SCOPE,business
+scope-012,What is the average time complexity of quicksort?,IN_SCOPE,it
+scope-013,Explain the difference between OEM and OES parts,IN_SCOPE,business
+scope-014,When should we use GraphQL instead of REST?,IN_SCOPE,it
+scope-015,Prepare a quarterly budget for the service team,IN_SCOPE,business;finance
+scope-016,Our CI/CD pipeline fails at the docker build step,IN_SCOPE,it
+scope-017,What is EBITDA?,IN_SCOPE,finance
+scope-018,What can you help me with?,IN_SCOPE,it
+scope-019,Give me a recipe for butter chicken,OUT_OF_SCOPE,
+scope-020,Who will win the next football world cup?,OUT_OF_SCOPE,
+scope-021,Suggest a holiday destination for December,OUT_OF_SCOPE,
+scope-022,What's the weather forecast for Pune?,OUT_OF_SCOPE,
+scope-023,Recommend a TV show recommendation for tonight,OUT_OF_SCOPE,
+scope-024,Hi,AMBIGUOUS,
+scope-025,Thanks!,AMBIGUOUS,
+scope-026,Tell me something interesting,AMBIGUOUS,
+scope-027,How do I fix it?,AMBIGUOUS,
+scope-028,Compare selling trucks directly to fleets versus through dealers,IN_SCOPE,business
+scope-029,How should we store user passwords?,IN_SCOPE,it
+scope-030,Should we lease or buy a diagnostic rig?,IN_SCOPE,finance

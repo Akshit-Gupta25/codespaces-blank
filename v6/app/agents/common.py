@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from typing import Any, Iterator
 from app.config import settings
 from app.model_capacity import ModelCallLimiter, ModelCapacityExceeded
+from app.optimization import component_temperature
 from app.security.guards import redact_secrets
 from app.tls import _enabled as _truststore_enabled  # initialize OS trust store before HTTP clients
 
@@ -29,32 +30,40 @@ model_limiter = ModelCallLimiter(
 _client = None
 _client_lock = threading.Lock()
 
-# Per-request usage collection. The evaluation harness (evals/) wraps one
-# request in track_usage() and receives every provider call made inside it,
-# including retries, which are billed but invisible in the final answer.
-_usage_sink: ContextVar[list[dict[str, Any]] | None] = ContextVar("aura_usage_sink", default=None)
+# Per-request usage collection. Every provider call, including billed retries,
+# is appended to each active track_usage() sink. Sinks nest: the workflow keeps
+# one per request to enforce its spend limits, and the evaluation harness wraps
+# the same request in its own to measure cost.
+_usage_sinks: ContextVar[tuple[list[dict[str, Any]], ...]] = ContextVar("aura_usage_sinks", default=())
 
 
 @contextmanager
 def track_usage() -> Iterator[list[dict[str, Any]]]:
     sink: list[dict[str, Any]] = []
-    token = _usage_sink.set(sink)
+    token = _usage_sinks.set(_usage_sinks.get() + (sink,))
     try:
         yield sink
     finally:
-        _usage_sink.reset(token)
+        _usage_sinks.reset(token)
 
 
-def _record_usage(purpose: str, effort: str, budget: int, started: float, response: Any = None, failure: str = "") -> None:
-    sink = _usage_sink.get()
-    if sink is None:
+def current_usage() -> list[dict[str, Any]]:
+    """Calls recorded so far by the innermost active tracker (empty if none)."""
+    sinks = _usage_sinks.get()
+    return sinks[-1] if sinks else []
+
+
+def _record_usage(purpose: str, effort: str, budget: int, started: float, response: Any = None, failure: str = "", component: str = "") -> None:
+    sinks = _usage_sinks.get()
+    if not sinks:
         return
     usage = getattr(response, "usage", None)
     details = getattr(usage, "prompt_tokens_details", None)
     completion_details = getattr(usage, "completion_tokens_details", None)
     choice = response.choices[0] if response is not None and getattr(response, "choices", None) else None
-    sink.append({
+    record = {
         "purpose": purpose,
+        "component": component or purpose,
         "model": settings.groq_model,
         "reasoning_effort": effort,
         "max_completion_tokens": budget,
@@ -65,7 +74,9 @@ def _record_usage(purpose: str, effort: str, budget: int, started: float, respon
         "finish_reason": getattr(choice, "finish_reason", None),
         "latency_s": round(time.perf_counter() - started, 3),
         "failure": failure,
-    })
+    }
+    for sink in sinks:
+        sink.append(dict(record))
 
 
 def _groq_client() -> Any:
@@ -113,13 +124,17 @@ def is_tpm_oversize_error(exc: Exception) -> bool:
     return "rate_limit_exceeded" in text or "tokens per minute" in text
 
 
-def invoke_text(system: str, user: str, purpose: str = "agent", effort: str | None = None, max_tokens: int | None = None) -> str:
+def invoke_text(system: str, user: str, purpose: str = "agent", effort: str | None = None, max_tokens: int | None = None,
+                component: str = "") -> str:
     """Invoke Groq with explicit GPT-OSS reasoning/output settings and JSON mode.
 
     All current AURA callers expect a JSON object. JSON mode prevents free-form
     preambles from breaking routing, specialist schemas and independent review.
+    `component` (router, business, finance, it, judge) selects its temperature
+    from app/optimization/defaults.json when one is configured.
     """
     default_effort, token_budget, temperature = _profile(purpose)
+    temperature = component_temperature(component or purpose, temperature)
     effort = effort if effort in {"low", "medium", "high"} else default_effort
     token_budget = max_tokens or token_budget
     try:
@@ -147,7 +162,7 @@ def invoke_text(system: str, user: str, purpose: str = "agent", effort: str | No
                 # Groq validates JSON-mode output and returns 400 json_validate_failed
                 # when the model emits malformed JSON. It is a sampling slip, so
                 # one fresh attempt usually succeeds.
-                _record_usage(purpose, effort, token_budget, started, failure=type(exc).__name__)
+                _record_usage(purpose, effort, token_budget, started, failure=type(exc).__name__, component=component)
                 if not json_retried and is_json_validation_error(exc):
                     # Retry once with less sampling randomness: the slip is most
                     # common on long answers full of code and quotes.
@@ -156,7 +171,7 @@ def invoke_text(system: str, user: str, purpose: str = "agent", effort: str | No
                     logger.warning("Groq rejected malformed JSON output; retrying once", extra={"purpose": purpose})
                     continue
                 raise
-            _record_usage(purpose, effort, token_budget, started, response)
+            _record_usage(purpose, effort, token_budget, started, response, component=component)
             first_choice = response.choices[0] if response.choices else None
             if first_choice is None or first_choice.finish_reason != "length":
                 break

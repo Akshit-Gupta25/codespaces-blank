@@ -14,7 +14,10 @@ PRICING = costs.load_pricing(ROOT / "evals" / "pricing.json")
 
 def test_golden_dataset_parses_and_covers_every_mode_and_specialist():
     cases = load_cases(ROOT / "evals" / "golden.csv")
-    assert len(cases) == 24 and len({c.id for c in cases}) == 24
+    assert len(cases) >= 75 and len({c.id for c in cases}) == len(cases)
+    from collections import Counter
+    per_agent = Counter(c.agent_focus for c in cases)
+    assert all(per_agent[a] >= 18 for a in ("business", "finance", "it")), per_agent
     modes = set().union(*(c.expected_mode for c in cases if c.expected_mode))
     assert {"answer", "data", "advisory", "troubleshoot", "explain", "plan", "compare"} <= modes
     agents = set().union(*(s for c in cases if c.expected_agents for s in c.expected_agents))

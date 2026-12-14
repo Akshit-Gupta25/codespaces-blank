@@ -9,5 +9,5 @@ BUSINESS_DOMAIN = """You advise on enterprise business strategy and operations, 
 BUSINESS_SYSTEM = build_system("Business", BUSINESS_DOMAIN)
 
 
-def run_business(query: str, plan: dict, history: str = "", evidence: str = "", extra: str = "") -> dict:
-    return run_specialist(BUSINESS_SYSTEM, query, plan, history, evidence, extra)
+def run_business(query: str, plan: dict, history: str = "", evidence: str = "", extra: str = "", **overrides) -> dict:
+    return run_specialist(BUSINESS_SYSTEM, query, plan, history, evidence, extra, component="business", **overrides)

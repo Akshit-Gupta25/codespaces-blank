@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     # back with the judge's issues before it is blocked. Each round costs one
     # specialist call and one judge call.
     max_revisions: int = 1
+    # Per-request spend limits. A revision runs only if its estimated cost still
+    # fits; otherwise the answer is returned as it stands (or blocked).
+    max_model_calls_per_request: int = 8
+    request_token_budget_brief: int = 6000
+    request_token_budget_standard: int = 14000
+    request_token_budget_deep: int = 28000
     # Sliding conversation window, in characters (~4 characters per token).
     history_char_budget: int = 6000
     router_history_char_budget: int = 2000

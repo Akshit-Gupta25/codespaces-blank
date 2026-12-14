@@ -6,11 +6,17 @@ the answer actually cited.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
-FRESHNESS_TERMS = (
-    "latest", "current", "today", "this week", "recent", "real-time",
-    "realtime", "market update", "news", "competitor update", "2026",
+# Phrases that ask for information newer than the model's knowledge. Matched as
+# whole words. Urgency ("right now") is not freshness and is not matched. Bare "current" and "recent" are excluded on purpose: they appear
+# in "current ratio", "current liabilities" and "the most recent one" (a
+# follow-up about records), and a bare year matched transaction IDs such as
+# TXN-2026-0004, which sent every record question to web search.
+FRESHNESS_PATTERN = re.compile(
+    r"\b(latest|today|tonight|this (week|month|quarter)|real-?time|breaking|news|market update|"
+    r"competitor update|recent (news|developments|announcements|changes)|current (market|price|prices|rate|rates|events))\b"
 )
 
 TRANSACTION_TERMS = (
@@ -26,8 +32,7 @@ EVIDENCE_HEADER = (
 
 
 def requires_live_research(message: str, explicit: bool = False) -> bool:
-    text = message.casefold()
-    return explicit or any(term in text for term in FRESHNESS_TERMS)
+    return explicit or bool(FRESHNESS_PATTERN.search(message.casefold()))
 
 
 def wants_transactions(message: str) -> str | None:
